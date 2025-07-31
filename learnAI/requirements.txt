@@ -1,0 +1,17 @@
+# Google Cloud and AI Libraries
+google-cloud-aiplatform
+google-cloud-storage
+google-cloud-firestore
+google-generativeai
+vertexai
+
+# ADK Framework (assuming it's installed from a repository)
+google-agent-development-kit
+
+# Pydantic for data modeling
+pydantic
+
+# Flask for the real-time tutor service
+Flask
+
+gunicorn
