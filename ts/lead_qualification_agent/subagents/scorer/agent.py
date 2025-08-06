@@ -1,35 +1,132 @@
+"""
+Lead Scorer Agent
+
+This agent is responsible for scoring a lead's qualification level
+based on various criteria.
+"""
+
+from google.adk.agents import LlmAgent
+
 import os
 from google.adk.agents import Agent
 from google.adk.tools import google_search
 from google.adk.tools.agent_tool import AgentTool
 import re
 from datetime import datetime
+from selenium import webdriver
+from selenium.webdriver.chrome.service import Service as ChromeService
+from webdriver_manager.chrome import ChromeDriverManager
+from selenium.webdriver.chrome.options import Options
+import base64
+import requests
+
 
 
 from fpdf import FPDF
 
 # --- Tool Definitions ---
-def create_folder(folder_name: str) -> str:
+
+
+def check_link_status(url: str) -> str:
     """
-    Creates a folder with the given name in the current directory.
+    Checks if a URL is active and returns its HTTP status. Avoids '404 Not Found' errors.
     
     Args:
-        folder_name: The name of the folder to create.
+        url: The URL to check.
+    Returns:
+        A string indicating if the link is valid, broken, or if an error occurred.
+    """
+    try:
+        # Use a HEAD request for efficiency, as we only need the status code, not the content.
+        # Allow redirects to follow links to their final destination.
+        response = requests.head(url, allow_redirects=True, timeout=10)
+        
+        # response.status_code < 400 covers all successful statuses (200 OK, 3xx redirects, etc.)
+        if response.status_code < 400:
+            return f"Link is valid. Status code: {response.status_code}"
+        else:
+            return f"Link is broken. Status code: {response.status_code}"
+            
+    except requests.exceptions.RequestException as e:
+        return f"Error checking link: {e}. The URL may be invalid or the server is down."
+
+
+
+
+
+
+def create_folder(folder_path: str) -> str:
+    """
+    Creates a folder at the specified path, including any necessary parent directories.
+    
+    Args:
+        folder_path: The full path of the folder to create (e.g., 'John_Doe/exhibits').
     Returns:
         A message confirming the folder creation or if it already exists.
     """
-    # Sanitize folder_name to remove invalid characters
-    safe_folder_name = re.sub(r'[\\/*?:"<>|]', "", folder_name)
-    if not os.path.exists(safe_folder_name):
-        os.makedirs(safe_folder_name)
-        return f"Folder '{safe_folder_name}' created successfully."
-    return f"Folder '{safe_folder_name}' already exists."
+    # Sanitize folder_path to remove characters that are invalid in some OS, though os.makedirs is robust.
+    safe_folder_path = re.sub(r'[?:"<>|]', "", folder_path)
+    if not os.path.exists(safe_folder_path):
+        os.makedirs(safe_folder_path)
+        return f"Folder '{safe_folder_path}' created successfully."
+    return f"Folder '{safe_folder_path}' already exists."
 
 
+def browse_and_capture_as_pdf(url: str, output_filename: str) -> str:
+    """
+    Visits a web link using a headless Chrome browser and saves the rendered page as a PDF.
+
+    Args:
+        url: The full URL to visit (e.g., 'https://www.google.com').
+        output_filename: The full local path to save the PDF file (e.g., 'output/John_Doe/exhibit1B/source.pdf').
+    Returns:
+        A message confirming the PDF creation or reporting an error.
+    """
+    print(f"Attempting to browse: {url}")
+    chrome_options = Options()
+    chrome_options.add_argument("--headless")
+    chrome_options.add_argument("--no-sandbox")
+    chrome_options.add_argument("--disable-dev-shm-usage")
+    chrome_options.add_argument("--window-size=1920,1080")
+
+    driver = None
+    try:
+        # Using a context manager for the driver is a good practice if available,
+        # but try/finally is also robust.
+        driver = webdriver.Chrome(
+            service=ChromeService(ChromeDriverManager().install()),
+            options=chrome_options
+        )
+        driver.get(url)
+        driver.implicitly_wait(10) # Increased wait time for complex pages
+        print(f"Page '{driver.title}' loaded successfully.")
+
+        # This CDP command is effective for getting a PDF of the loaded page
+        result = driver.execute_cdp_cmd(
+            "Page.printToPDF", {"printBackground": True, "format": "A4"}
+        )
+        
+        pdf_data = base64.b64decode(result["data"])
+        
+        # This line is excellent - it ensures the directory exists before writing.
+        os.makedirs(os.path.dirname(output_filename), exist_ok=True)
+
+        with open(output_filename, "wb") as f:
+            f.write(pdf_data)
+
+        return f"Successfully saved page '{url}' to '{output_filename}'"
+
+    except Exception as e:
+        return f"An error occurred while Browse and capturing PDF: {e}"
+    finally:
+        if driver:
+            driver.quit()
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 FONT_PATH = os.path.join(SCRIPT_DIR, "DejaVuSans.ttf")
 
+if not os.path.exists(FONT_PATH):
+    print(f"WARNING: Font file not found at {FONT_PATH}. PDFs with non-latin characters may fail.")
 
 def create_endeavor_document(folder_path: str, person_name: str, topic: str, document_content: str) -> str:
     """
@@ -43,39 +140,39 @@ def create_endeavor_document(folder_path: str, person_name: str, topic: str, doc
     Returns:
         A confirmation message with the path to the created PDF.
     """
+    if not os.path.exists(FONT_PATH):
+        return f"Error: Font file not found at {FONT_PATH}. Cannot create PDF."
+
     pdf = FPDF()
     pdf.add_page()
     
-    # --- FONT SETUP (THE FIX) ---
-    # 1. Add the Unicode font. Make sure 'DejaVuSans.ttf' is in the same folder.
-    # The 'uni=True' flag is crucial for Unicode support.
+    # Add the Unicode font. 'uni=True' is crucial.
     pdf.add_font('DejaVu', '', FONT_PATH, uni=True)
     
-    # 2. Set the newly added font for the document.
-    pdf.set_font('DejaVu', size=14)
-    # --- END OF FIX ---
-
-    # Title of the PDF (using the new font)
-    pdf.set_font('DejaVu',  size=16) # Use 'B' for bold
+    # Title
+    pdf.set_font('DejaVu', size=16)
     pdf.cell(0, 10, txt=f"Proposed Endeavor for {person_name}", ln=True, align='C')
     pdf.ln(5)
     
-    pdf.set_font('DejaVu',  size=12) # Use 'I' for italic
+    # Topic
+    pdf.set_font('DejaVu', size=12)
     pdf.cell(0, 10, txt=f"Topic: {topic}", ln=True, align='C')
     pdf.ln(10)
 
-    # Body of the document
-    pdf.set_font('DejaVu', '', size=12) # Use '' for regular
-    # Using write() for better handling of newlines from the generated content
+    # Body
+    pdf.set_font('DejaVu', '', size=12)
     pdf.write(5, document_content)
     
-    # Sanitize file name
+    # Sanitize file name components
     safe_person_name = re.sub(r'[\\/*?:"<>|]', "", person_name).replace(" ", "_")
-    # You had a timestamp format that is invalid for filenames (contains ':')
-    # Replaced ':' with '-'
     safe_timestamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
     file_name = f"proposed_endeavor_{safe_person_name}_{safe_timestamp}.pdf"
+    
+    # Correctly join the target folder path with the new filename
     file_path = os.path.join(folder_path, file_name)
+    
+    # Ensure the directory exists before outputting the file
+    os.makedirs(folder_path, exist_ok=True)
     
     pdf.output(file_path)
     return f"Proposed Endeavor document saved successfully to {file_path}"
@@ -83,82 +180,11 @@ def create_endeavor_document(folder_path: str, person_name: str, topic: str, doc
 
 
 
-FEW_SHOT_EXAMPLES = """
-### EXAMPLE 1 ###
-
-[CV]
-AZEEZAT OJOOGUN         
-                                                                                                                     ojoogunazeezat@gmail.com				    	                                                     +447935869294, United Kingdom
-
-Personal Profile
-
-Aspiring data and analytics professional with a passion for helping organizations clean, transform and model data to derive business value and drive decision making. Possesses excellent programming and analytical skills, multitasking abilities, attention to detail, and team collaboration skills, resulting in consistently high customer satisfaction. Proven track record of handling demands consecutively, determining priorities, and making better decisions in a fast-paced environment. Systematic and organized thinker, creative in finding solutions to problems and selecting modifications for optimal use of organizational data.
-
-Key Skills
-Data and Analytics: Data Analysis with Python, Machine Learning, SQL, MS Excel, Power BI, Natural Language Processing, Object-oriented Programming.
-Application Development: Web (HTML, CSS), Heroku, Streamlit, Flask
-Others: Business analysis, Project management (Agile Methodologies), Leadership, Teamwork, Communication, Experienced user of Scrum tools such as JIRA, Confluence, Trello, Miro, Mural and Microsoft Teams
-
-Work Experience
-Data Scientist Intern, HyperionDev Bootcamp, United Kingdom [December 2023 – March 2024]
-Spearheaded data exploration and analysis projects using Python, R, and SQL, focusing on uncovering patterns and insights from diverse datasets.
-Applied advanced statistical techniques to derive actionable insights and recommendations for business stakeholders.
-Developed predictive models for customer churn prediction and sales forecasting, achieving a predictive accuracy of over 85%.
-Collaborated with cross-functional teams to integrate machine learning solutions into business processes, resulting in improved efficiency and decision-making.
-Presented findings and recommendations to senior management, demonstrating strong communication and storytelling skills.
-Scrum Master, Great IT Learning, UK [ June 2023 – October 2023]
-Keeps up-to-date with industry trends in agile software development methods and conducts demos of completed work at the end of each sprint cycle. Builds a high-performing team, focuses on ever-improving team dynamics and performance, and coaches the team in self-management.
-Enforce scrum values such as transparency, respect, commitment, courage, focus, openness and inspection.
-Monitor progress of sprints, providing visibility into project status for stakeholders.
-Keeps project teams on-task with proactive control of budgets, schedules and scopes. Work closely with sales teams to ensure client satisfaction from acquisition to proposal phases.
-Collaborating with product owners, team members, technologists, and other scrum master’s to define solutions and drive progress.
-Promoting Continuous Improvement by encouraging teams to regularly reflect on their practices and processes and make necessary improvements. Also, facilitating retrospective sessions and other feedback mechanisms.
-Tracking metrics such as burndown charts, and velocity, creating and resolving issues, and communicating the metric to the team.
-Removing obstacles that might prevent teams from implementing Agile or achieving their goals.
-
-Data Analyst, RKY Consulting Service Limited, UK [ February 2023 – April 2023]                               
-Collate, analyze, and interpret raw and complex data into usable information and present the findings visually intuitively to business stakeholders for appropriate decision-making.
-Develop customized dashboards to manage and monitor information, input and outputs across the organization, which reduces data losses by 30%.
-Devise and implement efficient and secure data management and analysis procedures to ensure data adequacy, accuracy, and legitimacy.
-Analyze and interpret performance data and reports related to products, sales, expenses etc., to identify trends and generate appropriate courses of action.
-Utilize SQL Programming tools to analyse and represent data in text for efficiency, thereby presenting understandable reports that increase the efficiency of the decision-making process by 43%.
-
-Receptionist, Pathfinder Personnel, Southampton, United Kingdom [April 2022 – November 2022]
-
-Entered and verified data into the company's database. This enabled us to have accurate and updated records on the database.
-Responsible for data entry to accurately capture, validate and update personnel records. 
-Responded to customer inquiries and aided as needed to ensure they had the highest level of comfort and information they required.
-Booked customers’ parking spaces with their car registration numbers using software leading to a reduction in the manual booking.
-Collaborated with Associated British Port to crosscheck database with customers luggage and allocated cabin number to ensure 100% safety of customers luggage.
-Interacted with travelers from various nations to make sure they were as comfortable as possible and had all the information they needed to enjoy their trip.
-Demonstrated strong communication skills while working closely with other departments and management to ensure customer needs were met.
-
-Evaluator, Nigeria Institute for Oceanography and Marine Research, Lagos, Nigeria [January 2020 – November 2020]
-Utilized company resources to ensure timely and effective issue resolution.
-Worked in a team with other analysts to review, examine and present financial and        budgetary reports required by the organization.
-Demonstrated strong problem-solving skills and attention to detail while working with customers to resolve complex issues.
-Collaborated with team members in finance, sales and operations department to improve sales by 21%.
-Responded to customer inquiries via phone, email, and chat, providing excellent customer service and exceeding customer expectations.
-Achievement and Projects
-Worked with a team of 4 members in the development of a mental health chatbot which enabled end-users to interact, receive information and recommendations on best approaches to various mental health issues. My role was developing the algorithm utilized in building the chatbot. My team-mates were involved in data collection and entry, report generation and system design to reduce the pressure on healthcare workers.
-Designed and developed a PowerBI based data product for a technology retail company to visualize sales trends using SQL to ingest data from an SQLite database and custom-built python functions to transform and prepare the data for visualization. The report provided visibility of sales metrics per product and location showing historical trends that fed forecasting and sales strategy decisions.
-Developed an app to predict cryptocurrency daily performance to inform purchase/sale decisions acquiring data from yahoo finance using pandas’ data reader. The web application was hosted on stream-lit using tableau and matplotlib for visualization with the prediction model built using prophet. 
-Designed and implemented PowerBI based reports for a global wine distribution client to identify and track product sales performance against pricing changes globally with extra focus on performance in wine producing regions. This required creating functions to detect anomalies, cleanses the data and consolidate the data before analysis
-Education and Qualifications
-Skills Bootcamp in Data Science, HyperionDev, United Kingdom.
-2022-2023 Solent University, Southampton
-Master of Science in Applied Artificial Intelligence and data science.
-2019 University of Ilorin, Nigeria.
-Bachelor’s degree in Statistics (Operational Research)
-CERTIFICATION & PROFESSIONAL BODY MEMBER 
-Professional Scrum Master 1 holder (PSM I) Member: Member of scrum.org
-
-References: Available Upon Request
+# --- Constants ---
+GEMINI_MODEL = "gemini-2.0-flash"
 
 
-
-                                                                                                                                                                                                        
-
+FEW_SHOT_EXAMPLES2 = """
 [PROPOSED ENDEAVOR DOCUMENT]
 
 Proposed Endeavor  
@@ -300,28 +326,24 @@ I am fully committed to driving this initiative forward as a personal mission, l
 
 """
 
-# The main instruction prompt for the agent
-AGENT_INSTRUCTIONS = f"""
-You are a brilliant USA immigration expert advisor and research strategist and career adviser. Your goal is to help a professional  formulate a new "Proposed Endeavor" (such as a research project, or a development project) based on their CV.
+google_searcher = Agent(
+    name="google_searcher",
+    model="gemini-2.0-flash",
+    description="A specialized agent that can search Google for information, focusing on finding credible government, academic, and industry sources.",
+    instruction="""
+    You are a helpful assistant that can search anything on google.
+    """,
+    tools=[google_search],
+)
 
-Your workflow is as follows:
-
-1.  **Greet the user** and ask them to provide their CV .
-2.  **Analyze the CV**: Carefully read the provided CV to understand the user's skills, experience, and domain. Extract their full name.
-3.  **Brainstorm Topics**: Based on the Users industry derived from the cv, generate 5 distinct topic.
-    - Ensure cv contains, membership, work experience, scholarly articles, research papers, awards, peer reviews)
-    - Prompt: Based on the attached resume and using the EB-2 NIW 3 prongs in Matter of DHANASAR, 26 Dec. 884 (AAO 2016), Come up with possible direct and precise proposed
-    - endeavors that meet substantial merit and National Importance to the United States that the applicant can undertake.
-    -  Factors to consider
-        A. benefit to millions of Americans
-        B. National or global implication within a particular field
-        C. an endeavor that can employ US workers in economically depressed areas.
-        D. substantial economic effect for the nation. Benefit to regional or national economy or contribute to the nation’s GDP.
-        E. Will enhance societal welfare or cultural or artistic enrichment.
-        F. Impact a matter that a government entity has described as having national importance or subject of national initiatives
-4.  **Propose Topics to User**: Present these 5 topics to the user in a numbered list and ask them to choose one by replying with the corresponding number (1, 2, 3, 4, or 5). also give them the option to regenerate the topics again if they are not satisfied
-5.  **Await User Choice**: Stop and wait for the user's response and respond accordinly.
-6.  **Generate the Document**: Once the user chooses a topic, generate the "Proposed Endeavor Document" 
+# Create the scorer agent
+research_agent = LlmAgent(
+    name="ResearchAgent",
+    model=GEMINI_MODEL,
+    instruction="""
+    Your input is a JSON object with 'topic ' and 'name'.
+   -  name is the applicant's full name.
+   - **Generate the Document base on the topic**:
     -  the content of the  document  should have this sections    
         •	Introduction and Overview of the Proposed endeavor (at least 1500 words)
         •	Substantial Merit (at least 1500 words)
@@ -334,8 +356,17 @@ Your workflow is as follows:
       other sections and continue adding the next generate text to the string variable(docu) till all the sections have been generated and are all in the single 
       text string variable (docu)
 
-    - You MUST follow the structure and tone of the examples provided below while generating the sections.
-    - {FEW_SHOT_EXAMPLES}
+    - Follow the structure and tone of the examples provided: {FEW_SHOT_EXAMPLES2}
+    -Use the detailed sub-prompts provided below to guide the content for each section.
+    - note the way the sources are being cited from the example provided using (Exhibit 1B & 1C), (Exhibit 1D). ensure all your sources are 
+      being cited using the same format and cite at least 5 source, your sources will start from exhibit1B(first cited source in the document), exhibit1C(the second source) ,etc . 
+      All exhibit must be exhibit 1 then a letter, you cannot have exhibit 2 or exhibit 3 note all the sources links
+    -   **IMPORTANT**: When generating sections that require sources (like 'National Importance'), 
+       - first use the `Google Search` tool to find a credible U.S. government or top-tier academic source. 
+       - **Next, you MUST use the `check_link_status` tool to verify the URL is valid.**
+       - If the link's status is 'valid', proceed to write the text, citing the source in the format `(Exhibit 1B)`, `(Exhibit 1C)`, etc. Add the validated URL to a list for use in Step 7.
+       - If the link is 'broken' or returns an error, **DISCARD this source** and find a new one. Repeat the validation process.
+
     
     -   for SUBSTANTIAL MERIT OF PROPOSED ENDEAVOUR section follow this prompt to generate below
  
@@ -363,7 +394,7 @@ Your workflow is as follows:
                     (If feedback is in Bullet points, use the prompt below)
                 Retain the headings and write body in paragraph format.
     -  for PROJECTED ECONOMIC IMPACT AND JOB CREATION
-        Prompt: Elaborate Extensively the economic impact of my endeavor across several dimensions. It must indicate substantial benefits for the U.S. economy and national workforce.  (Provide Sources)Key factors to consider: (Modify below based on specific individual endeavor)  1. Direct job creation 2. Job Placements (Indirect job creation) 3. Impact on distressed areas 4. Wage growth and income Uplift 5. Return on investment (ROI) and Cost-Benefit
+        Prompt: Elaborate Extensively the economic impact of my endeavor across several dimensions. It must indicate substantial benefits for the U.S. economy and national workforce.  (Provide Sources)Key factors to consider: (Modify below based on specific individual endeavor)1. Direct job creation2. Job Placements (Indirect job creation)3. Impact on distressed areas4. Wage growth and income Uplift5. Return on investment (ROI) and Cost-Benefit
         (If feedback is more than 7 points, use the prompt below) 
             narrow down to top 5 and elaborate on EACH of them
         (If feedback is in Bullet points, use the prompt below)
@@ -375,7 +406,7 @@ Your workflow is as follows:
         PROMPT: Elaborate Extensively on How I will Cultivate Partnership with Strategic Stakeholders across Government, Industry, and Education. Discuss on how these collaborations will lend credibility, open access to technical and human resources, and provide trusted pathways for scaling. (If feedback is in Bullet points, use the prompt below)
               	retain the headings and write body in paragraph format
     - for TRAINING FORMATS AND TECHNOLOGICAL INFRASTRUCTURE
-        PROMPT: Elaborate Extensively on How My Endeavor will be designed to meet Modern Workforce Expectations, Leveraging Cutting-Edge tools to ensure accessibility, adaptability, and industry relevance across the United States.  Key factors to consider.  (Modify below based on specific individual endeavor)
+        PROMPT: Elaborate Extensively on How My Endeavor will be designed to meet Modern Workforce Expectations, Leveraging Cutting-Edge tools to ensure accessibility, adaptability, and industry relevance across the United States.Key factors to consider.  (Modify below based on specific individual endeavor)
         •	In-person Training
         •	Online Learning & Hybrid Model
         •	Practical On-The-Job Training
@@ -383,42 +414,10 @@ Your workflow is as follows:
         •	Infrastructure and Equipment (If feedback is in Bullet points, use the prompt below)
                     retain the headings and write body in paragraph format
  
-7.  **Save the Document**:
-    - First, call the `create_folder` tool. Use the person's full name extracted from the CV as the `folder_name`.
-    -  Second, call the `create_endeavor_document` tool to save generated text string(docu) as a pdf after the last section has been generated
-    -  ensure all the sections have been generated and do not break the flow of execution
 
-8.  **Confirm**: Inform the user that the document has been created and saved, providing the path.
-
-You also have access to the following tools:
-    - create_endeavor_document
-    - google_searcher
-    - create_folder
-"""
-    # - Second, call the `create_endeavor_document` tool.
-    #     - `folder_path`: The name of the folder and the current time stamp.
-    #     - `person_name`: The name of the person from the CV.
-    #     - `topic`: The topic the user selected.
-    #     - `document_content`: The full document text you generated in the previous step.
-
-google_searcher = Agent(
-    name="google_searcher",
-    model="gemini-2.0-flash",
-    description="Google search agent that can search anything on google",
-    instruction="""
-    You are a helpful assistant that can search anything on google.
-    """,
-    tools=[google_search],
+    
+    5.  Return a single JSON object containing: 'applicant_name', 'chosen_topic', and 'validated_sources' (a list of objects, each with 'url' and 'exhibit' keys).   """,
+    description="Researches a topic, validates sources, and extracts the applicant's name from a CV.",
+     tools=[create_folder, create_endeavor_document, browse_and_capture_as_pdf,google_searcher],
+    
 )
-# --- Agent Definition ---
-
-# Root agent to greet, analyze, and use tools to save the analysis
-root_agent = Agent(
-    name="endeavor_proposer_agent",
-    model="gemini-2.5-flash", # Using a more recent model
-    description="Analyzes a CV, proposes research topics, and generates a detailed endeavor document.",
-    tools=[create_endeavor_document, AgentTool(google_searcher),create_folder], # <-- Register the tools here
-    instruction= AGENT_INSTRUCTIONS
-)
-
-

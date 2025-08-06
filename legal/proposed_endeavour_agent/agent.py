@@ -115,8 +115,8 @@ def browse_and_capture_as_pdf(url: str, output_filename: str) -> str:
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 FONT_PATH = os.path.join(SCRIPT_DIR, "DejaVuSans.ttf")
-BoldPath = os.path.join(SCRIPT_DIR, "DejaVuSans-Bold.ttf")
-ItalicPath = os.path.join(SCRIPT_DIR, "DejaVuSans-Italic.ttf")
+BoldPath = os.path.join(SCRIPT_DIR, "DejaVuSerif-Bold.ttf")
+ItalicPath = os.path.join(SCRIPT_DIR, "DejaVuSerif-Italic.ttf")
 if not os.path.exists(FONT_PATH):
     print(f"WARNING: Font file not found at {FONT_PATH}. PDFs with non-latin characters may fail.")
 
@@ -171,9 +171,6 @@ def create_endeavor_document(folder_path: str, person_name: str, topic: str, doc
     
     pdf.output(file_path)
     return f"Proposed Endeavor document saved successfully to {file_path}"
-
-
-
 
 
 FEW_SHOT_EXAMPLES1 = """
@@ -464,5 +461,45 @@ root_agent = Agent(
     tools=[create_endeavor_document, AgentTool(google_searcher),create_folder,browse_and_capture_as_pdf,check_link_status], # <-- Register the tools here
     instruction= AGENT_INSTRUCTIONS
 )
+
+
+
+# --- Main execution block to run the test ---
+# if __name__ == "__main__":
+#     print("Running test...")
+
+#     # 1. Define test data
+#     test_folder = "test_output"
+#     test_name = "Jane Doe"
+#     test_topic = "A Test of Advanced Document Styling"
+    
+#     # This content is designed to test the header styling
+#     test_content = """This is the introduction to the test document. It should appear in a regular font style. This paragraph explains the purpose of the test, which is to verify that the PDF generation function correctly formats headers and body text.
+
+# FIRST MAJOR SECTION HEADER
+# This text should appear under the first bolded header. It's regular body text that describes the details of the first section. We are checking to see if the font correctly reverted from bold to regular.
+
+# ANOTHER IMPORTANT SECTION
+# Here is the second paragraph of body text, under a new bolded header. This demonstrates that the function can handle multiple sections within the same document, applying the correct styling to each part.
+
+# This is the final concluding paragraph, which should also be in the regular font style.
+# """
+
+#     # 2. Call the function with the test data
+#     result = create_endeavor_document(
+#         folder_path=test_folder,
+#         person_name=test_name,
+#         topic=test_topic,
+#         document_content=test_content
+#     )
+
+#     # 3. Print the result
+#     print(result)
+
+
+
+
+
+
 
 
